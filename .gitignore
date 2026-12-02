@@ -1,0 +1,15 @@
+dist/
+driver/build/
+desktop/build/
+*.exe
+*.dll
+*.lib
+*.exp
+*.spec
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.pem
+Thumbs.db
+.DS_Store
