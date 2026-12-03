@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SecurePhoneCam — Encrypted Sender</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; padding: 16px; background: #0b0f19; color: #f1f5f9;
+      display: flex; flex-direction: column; align-items: center; gap: 14px;
+      min-height: 100vh;
+    }
+    .badge {
+      padding: 6px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      background: #1e293b; color: #94a3b8; border: 1px solid #334155;
+    }
+    .badge.live { background: #052e16; color: #4ade80; border-color: #166534; }
+    .badge.err  { background: #450a0a; color: #fca5a5; border-color: #991b1b; }
+    video {
+      width: 100%; max-width: 640px; aspect-ratio: 16/9; border-radius: 14px;
+      background: #020617; border: 1px solid #1e293b; object-fit: cover;
+    }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; width: 100%; max-width: 640px; }
+    button {
+      flex: 1 1 130px; padding: 14px 16px; border: none; border-radius: 12px;
+      font-size: 15px; font-weight: 600; cursor: pointer;
+    }
+    #startBtn { background: #2563eb; color: #fff; }
+    #flipBtn  { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+    #stopBtn  { background: #dc2626; color: #fff; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .note { font-size: 12px; color: #64748b; text-align: center; max-width: 520px; }
+  </style>
+</head>
+<body>
+  <h2 style="margin: 4px 0 0;">SecurePhoneCam</h2>
+  <div id="status" class="badge">Ready — Tap Start Encrypted Stream</div>
+  <video id="preview" autoplay playsinline muted></video>
+  <div class="controls">
+    <button id="startBtn">Start Stream</button>
+    <button id="flipBtn">Switch Lens</button>
+    <button id="stopBtn" disabled>Kill Switch</button>
+  </div>
+  <div class="note">
+    Zero-Cloud Local Stream • One-Time Pairing Token • DTLS-SRTP Encrypted
+  </div>
+
+  <script>
+    const preview = document.getElementById("preview");
+    const statusEl = document.getElementById("status");
+    const startBtn = document.getElementById("startBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const flipBtn = document.getElementById("flipBtn");
+
+    // Extract one-time token from URL hash (#token=...) and scrub it from browser history
+    const hashParams = new URLSearchParams(window.location.hash.slice(1));
+    const pairingToken = hashParams.get("token") || "";
+    if (window.location.hash) {
+      history.replaceState(null, "", window.location.pathname);
+    }
+
+    let pc = null;
+    let stream = null;
+    let videoSender = null;
+    let facingMode = "environment";
+    let switching = false;
+
+    function setStatus(text, cls = "") {
+      statusEl.textContent = text;
+      statusEl.className = "badge" + (cls ? " " + cls : "");
+    }
+
+    function waitForIce(peer) {
+      return new Promise((resolve) => {
+        if (peer.iceGatheringState === "complete") return resolve();
+        const t = setTimeout(resolve, 2000);
+        peer.addEventListener("icegatheringstatechange", () => {
+          if (peer.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+        });
+      });
+    }
+
+    async function openCameraStream(mode) {
+      return navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: mode },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 }
+        },
+        audio: false
+      });
+    }
+
+    async function startStream() {
+      if (!pairingToken) {
+        setStatus("Missing pairing token — rescan QR on laptop", "err");
+        return;
+      }
+      startBtn.disabled = true;
+      setStatus("Opening camera...");
+      try {
+        stream = await openCameraStream(facingMode);
+        preview.srcObject = stream;
+
+        // Empty iceServers ensures strictly local LAN/USB candidates (zero external STUN)
+        pc = new RTCPeerConnection({ iceServers: [] });
+        const videoTrack = stream.getVideoTracks()[0];
+        videoSender = pc.addTrack(videoTrack, stream);
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === "connected") {
+            setStatus("LIVE • Encrypted Local Connection", "live");
+          } else if (["failed", "disconnected", "closed"].includes(pc.connectionState)) {
+            stopStream("Disconnected — Rescan QR on laptop");
+          }
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await waitForIce(pc);
+
+        setStatus("Authenticating with laptop...");
+        const res = await fetch("/offer", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + pairingToken
+          },
+          body: JSON.stringify({
+            sdp: pc.localDescription.sdp,
+            type: pc.localDescription.type
+          })
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Unauthorized");
+        }
+        await pc.setRemoteDescription(data);
+        stopBtn.disabled = false;
+        setStatus("LIVE • Select 'SecurePhoneCam' in Zoom", "live");
+      } catch (err) {
+        stopStream("Blocked: " + err.message, "err");
+      }
+    }
+
+    async function switchLens() {
+      if (switching) return;
+      const nextMode = facingMode === "environment" ? "user" : "environment";
+
+      // If not currently streaming, simply toggle the selected lens
+      if (!pc || !videoSender) {
+        facingMode = nextMode;
+        setStatus("Lens: " + (facingMode === "environment" ? "Rear" : "Front"));
+        return;
+      }
+
+      // Live seamless switch inside the existing encrypted DTLS-SRTP session
+      switching = true;
+      flipBtn.disabled = true;
+      setStatus("Switching camera...", "live");
+      try {
+        // Release current camera hardware first so Android allows opening the other lens
+        if (stream) {
+          stream.getTracks().forEach((t) => t.stop());
+        }
+        const newStream = await openCameraStream(nextMode);
+        const newTrack = newStream.getVideoTracks()[0];
+        await videoSender.replaceTrack(newTrack);
+        stream = newStream;
+        preview.srcObject = newStream;
+        facingMode = nextMode;
+        setStatus(
+          "LIVE • " + (facingMode === "environment" ? "Rear" : "Front") + " Lens (Encrypted)",
+          "live"
+        );
+      } catch (err) {
+        setStatus("Switch failed: " + err.message, "err");
+      } finally {
+        switching = false;
+        flipBtn.disabled = false;
+      }
+    }
+
+    function stopStream(msg = "Stopped — Rescan QR to reconnect", cls = "") {
+      if (pc) { pc.close(); pc = null; }
+      videoSender = null;
+      if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
+      preview.srcObject = null;
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      setStatus(msg, cls);
+    }
+
+    startBtn.addEventListener("click", startStream);
+    stopBtn.addEventListener("click", () => stopStream());
+    flipBtn.addEventListener("click", switchLens);
+  </script>
+</body>
+</html>
