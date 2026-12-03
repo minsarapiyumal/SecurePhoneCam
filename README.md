@@ -2,7 +2,16 @@
 
 A **standalone, zero-cloud, encrypted** phone-to-laptop virtual webcam for Windows 10/11 — **no OBS Studio or third-party virtual camera software required**.
 
+## Download & Install (Windows 10/11)
+
+1. **[Download SecurePhoneCam-Setup.exe (Latest Release)](https://github.com/minsarapiyumal/SecurePhoneCam/releases/latest/download/SecurePhoneCam-Setup.exe)** *(or browse all versions on the [Releases page](https://github.com/minsarapiyumal/SecurePhoneCam/releases/latest))*.
+2. Run `SecurePhoneCam-Setup.exe` to install the app and register the virtual camera driver automatically.
+   > **Windows SmartScreen Note:** Because this installer is not code-signed yet, Windows may show *"Windows protected your PC"*. Click **More info → Run anyway** to proceed.
+3. Launch **SecurePhoneCam**, scan the QR code with your phone (accept the local certificate prompt on first connect), and tap **Start Stream**.
+4. Select **SecurePhoneCam** as your camera in Zoom, Google Meet, Microsoft Teams, or your browser.
+
 ## Included Components
+
 
 - **`driver/` (C++17 DirectShow Virtual Camera DLL):** Registers natively as **`SecurePhoneCam`** in Zoom, Google Meet, Microsoft Teams, and browsers. Reads `1280x720` frames directly from user-restricted RAM.
 - **`desktop/` (PySide6 Windows App):** Modern dark GUI with live preview, one-time QR pairing, Mirror/Rotate controls, USB Mode (ADB), and a 1-Click Kill Switch that wipes RAM and rotates the session token.
